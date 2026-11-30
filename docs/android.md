@@ -1,7 +1,8 @@
 # Android guide
 
 The app is a native Android client (minSdk 26). It talks to the server over your
-LAN or Tailscale.
+LAN, and — if you turn on remote access on the PC — from anywhere through that
+PC's Cloudflare tunnel.
 
 ## Install
 
@@ -12,17 +13,37 @@ may need the old app uninstalled first.
 
 No special permissions: plain internet access is enough.
 
+## Pair with a QR code
+
+The fastest way in, and the way that needs no typing at all:
+
+1. On the PC, click the tray icon to open the settings page.
+2. Point the phone at the **QR code** — either straight from the camera app, or
+   with the QR button in the top bar of the app (then **Scan QR** in settings).
+3. The app opens a pairing screen, pairs, and drops you into the session.
+
+What happens behind the scenes: the QR carries the PC's addresses plus a
+one-time code. The phone trades that code for the access token, so the token
+itself is never in a photograph. The code lapses after five minutes and works
+once; if it has expired the app says so and the PC mints a new one when you
+reload the page.
+
 ## Home
 
-- **Your PC** — the saved target, its address and whether it answers `/health`
-  (`online` / `offline`).
-- **Connect** — opens the control screen.
+- **Your PC** — the saved target, its address and where it answered from:
+  `online` (same Wi-Fi), `remote` (over the internet) or `offline`.
+- **Connect** — finds the PC and opens the control screen. It tries your Wi-Fi
+  first, then the tunnel address it already knows, then asks the announce
+  channel for a newer one — so a PC whose address changed still connects, with
+  no input from you.
 - **Wake** — opens the wake screen (needs a wake method, see below).
+- **QR button** (top bar) — scan a pairing code at any time, e.g. after
+  reinstalling or pairing a second phone.
 - **On your network** — **Scan** broadcasts a discovery probe (UDP 7946) and
   lists PCs that answer. Tap one to connect; its address is remembered.
 - **Gear** — settings.
 
-If nothing is set up yet, the card offers **Set up PC**, which jumps to settings.
+If nothing is set up yet, the card offers **Set up PC** and **Scan QR**.
 
 ## Control
 
@@ -44,10 +65,13 @@ If nothing is set up yet, the card offers **Set up PC**, which jumps to settings
 
 - **PC name** — a label for the Home card.
 - **Address** and **Port** — where the server listens (usually the LAN address
-  shown in the server settings, port `7945`). Over Tailscale, use the Tailscale
-  address and the same port.
-- **Pairing** — type the six-digit PIN from the PC and tap **Pair**. The app
-  stores a token; the token is never displayed or edited. **Unpair** forgets it.
+  shown in the server settings, port `7945`).
+- **Remote address** — filled in automatically once the PC has remote access on
+  (and refreshed on every connection from your Wi-Fi). Clear it to stay on the
+  LAN only.
+- **Pairing** — **Scan QR** is the easy path; if there is no camera, type the
+  six-digit PIN from the PC and tap **Pair**. Either way the app stores a token;
+  the token is never displayed or edited. **Unpair** forgets it.
 
 ### Stream
 
@@ -82,7 +106,7 @@ minutes and opens the control screen when the server answers.
 
 ### About
 
-Version and a reminder that the app is LAN-only.
+Version, plus what the connection needs.
 
 ## Locked screen
 
@@ -93,9 +117,10 @@ when the desktop does.
 
 ## Notes
 
-- The phone and the PC must be able to reach each other. On a normal LAN that is
-  automatic; with Tailscale, both devices need to be in the same tailnet.
-- Discovery uses UDP broadcast and does not cross subnets or Tailscale — enter
-  the address manually in those cases.
-- The app keeps working while the phone is on cellular **only** if the PC is
-  reachable through a VPN such as Tailscale.
+- On the same Wi-Fi it just works. Away from home it works if **Remote access**
+  is on in the PC settings page; if it is, the app says `remote` on the Home
+  card.
+- Discovery uses UDP broadcast, which does not cross subnets — with remote
+  access on, the app does not need it.
+- A sleeping or shut-down PC cannot be reached from outside. Waking needs
+  something always-on in the house (point the custom wake request at it).

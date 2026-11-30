@@ -93,9 +93,16 @@ class PairException(message: String, val expired: Boolean = false) : Exception(m
  * POST /pair with either the typed PIN or the one-time code from a QR.
  * [base] is a base URL (http://ip:port or an https tunnel).
  */
-suspend fun pairWith(base: String, pin: String = "", code: String = ""): PairedServer =
+suspend fun pairWith(
+    base: String,
+    pin: String = "",
+    code: String = "",
+    timeoutMs: Long = 15_000,
+): PairedServer =
     withContext(Dispatchers.IO) {
-        val client = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
+        val client = OkHttpClient.Builder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
         val payload = JSONObject()
         if (code.isNotBlank()) payload.put("code", code.trim()) else payload.put("pin", pin.trim())
         val req = Request.Builder()

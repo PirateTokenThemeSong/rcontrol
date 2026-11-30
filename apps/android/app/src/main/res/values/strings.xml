@@ -48,7 +48,7 @@
     <string name="connect_step_lan">Looking on your Wi-Fi…</string>
     <string name="connect_step_tunnel">Checking the remote link…</string>
     <string name="connect_step_lookup">Asking your PC for its new address…</string>
-    <string name="connect_unreachable">Cannot reach your PC right now. Check it is on and that the app is paired.</string>
+    <string name="connect_unreachable">Cannot reach your PC. It may be off — or, if you are away from home, turn on Remote access on the PC.</string>
     <string name="status_remote">remote</string>
     <string name="home_via_remote">over the internet</string>
 

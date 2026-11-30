@@ -82,8 +82,8 @@ class PairLinkTest {
 
     @Test
     fun `builds a lan base from host and port`() {
-        assertEquals("http://1.2.3.4:7945", lanBase("1.2.3.4", 7945))
-        assertEquals("https://x.trycloudflare.com", lanBase("https://x.trycloudflare.com/", 7945))
-        assertTrue(lanBase(" 1.2.3.4 ", 7945).endsWith(":7945"))
+        assertEquals("http://1.2.3.4:7945", lanBaseOf("1.2.3.4", 7945))
+        assertEquals("https://x.trycloudflare.com", lanBaseOf("https://x.trycloudflare.com/", 7945))
+        assertTrue(lanBaseOf(" 1.2.3.4 ", 7945).endsWith(":7945"))
     }
 }

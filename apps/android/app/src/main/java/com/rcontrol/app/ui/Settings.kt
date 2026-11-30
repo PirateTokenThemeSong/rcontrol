@@ -1,6 +1,7 @@
 package com.rcontrol.app.ui
 
 import android.content.Context
+import com.rcontrol.app.net.lanBaseOf
 
 /**
  * Every configurable value, in one place.
@@ -40,8 +41,8 @@ data class Settings(
     val wolPortInt: Int get() = wolPort.toIntOrNull() ?: 9
     val hasWakeMethod: Boolean get() = mac.isNotBlank() || wakeHttpEnabled
 
-    /** Base URL for the LAN path. */
-    val lanBase: String get() = if (host.isBlank()) "" else "http://${host.trim()}:$portInt"
+    /** Base URL for the LAN path (tolerates a pasted http:// address). */
+    val lanBase: String get() = if (host.isBlank()) "" else lanBaseOf(host, portInt)
 
     /** True once a PC has handed us a token. */
     val paired: Boolean get() = token.isNotBlank()

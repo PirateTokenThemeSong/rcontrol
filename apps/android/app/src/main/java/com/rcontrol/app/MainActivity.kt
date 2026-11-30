@@ -30,6 +30,8 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         val data = intent?.data?.toString() ?: return
+        // Anything on our scheme goes to the pairing screen, even if the link
+        // is junk: silence would look like the app ignored the scan.
         if (data.startsWith("rcontrol://")) {
             PairRequest.offer(data)
         }

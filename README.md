@@ -6,9 +6,10 @@
 
 <p align="center">Your PC, from your pocket.</p>
 
-A LAN-only remote for Windows: live screen, power, open windows, apps and remote
-unlock, from a native Android app. No cloud, no accounts, no port forwarding —
-the phone talks straight to your PC on the same Wi-Fi (or over Tailscale).
+A LAN-first remote for Windows: live screen, power, open windows, apps and
+remote unlock, from a native Android app. No accounts, no port forwarding — the
+phone talks straight to your PC on the same Wi-Fi, or through a private
+Cloudflare tunnel when you are out. Pairing is a QR code: no typing at all.
 
 ## What it does
 

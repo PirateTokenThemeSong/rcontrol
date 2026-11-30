@@ -55,10 +55,19 @@ import com.rcontrol.app.ui.theme.Mint
  * tapped link). Set by MainActivity, consumed by App().
  */
 object PairRequest {
+    /** The raw scanned/opened link, kept even when it does not parse. */
+    var raw by mutableStateOf<String?>(null)
     var link by mutableStateOf<PairLink?>(null)
 
-    fun offer(raw: String) {
-        link = com.rcontrol.app.net.parsePairLink(raw)
+    /** Record a scanned code or deep link; null clears it. */
+    fun offer(text: String?) {
+        raw = text
+        link = text?.let { com.rcontrol.app.net.parsePairLink(it) }
+    }
+
+    fun clear() {
+        raw = null
+        link = null
     }
 }
 
@@ -100,8 +109,15 @@ fun PairScreen(
         var lastError = ""
         for (endpoint in l.endpoints) {
             phase = PairPhase.Working(endpoint)
+            // The LAN address is often unreachable from mobile data; do not
+            // spend the full remote timeout finding that out.
+            val isLan = endpoint == l.lan
             try {
-                val paired = pairWith(endpoint, code = l.code)
+                val paired = pairWith(
+                    endpoint,
+                    code = l.code,
+                    timeoutMs = if (isLan) 5_000 else 20_000,
+                )
                 val address = splitBase(l.lan.ifBlank { endpoint })
                 val next = loadSettings(ctx).copy(
                     host = address?.first ?: "",
@@ -213,14 +229,17 @@ fun PairScreen(
                 // Recovery paths, always available so nobody gets stuck.
                 when (phase) {
                     is PairPhase.Failed, PairPhase.Expired, PairPhase.NoCode -> {
-                        Button(
-                            onClick = { attempt++ },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .padding(top = 14.dp)
-                        ) { Text(stringResource(R.string.action_retry)) }
+                        // Retrying only makes sense when we have a code to retry.
+                        if (phase !is PairPhase.NoCode) {
+                            Button(
+                                onClick = { attempt++ },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .padding(top = 14.dp)
+                            ) { Text(stringResource(R.string.action_retry)) }
+                        }
                         OutlinedButton(
                             onClick = onManual,
                             shape = RoundedCornerShape(16.dp),

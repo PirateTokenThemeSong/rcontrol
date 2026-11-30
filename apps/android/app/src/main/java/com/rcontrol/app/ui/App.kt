@@ -16,7 +16,7 @@ fun App() {
     // A pairing link that arrived from the camera app or an in-app scan takes
     // over immediately: pairing is one screen, then it drops into the session.
     val scan = rememberQrScanner { raw -> PairRequest.offer(raw) }
-    val request = PairRequest.link
+    val request = PairRequest.raw
     LaunchedEffect(request) {
         if (request != null) {
             nav.navigate("pair") { launchSingleTop = true }
@@ -38,15 +38,15 @@ fun App() {
                 session = session,
                 link = PairRequest.link,
                 onPaired = {
-                    PairRequest.link = null
+                    PairRequest.clear()
                     nav.navigate("control") { popUpTo("home") }
                 },
                 onManual = {
-                    PairRequest.link = null
+                    PairRequest.clear()
                     nav.navigate("settings") { popUpTo("home") }
                 },
                 onBack = {
-                    PairRequest.link = null
+                    PairRequest.clear()
                     nav.popBackStack()
                 }
             )

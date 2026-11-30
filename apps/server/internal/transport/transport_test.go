@@ -651,3 +651,40 @@ func TestAuthAcceptsHeaderToken(t *testing.T) {
 		t.Fatalf("status = %d, want 401 when the header is wrong", resp.StatusCode)
 	}
 }
+
+// The app authenticates the WebSocket with a header, so the token never appears
+// in a URL. Verify the upgrade path honours it.
+func TestWebSocketAcceptsHeaderToken(t *testing.T) {
+	h := newHarness(t)
+	hdr := http.Header{}
+	hdr.Set("X-RControl-Token", "test-token")
+	c, _, err := websocket.DefaultDialer.Dial(wsURL(h, ""), hdr)
+	if err != nil {
+		t.Fatalf("dial with header: %v", err)
+	}
+	defer c.Close()
+
+	hello := readText(t, c)
+	if hello["type"] != "hello" {
+		t.Fatalf("first message = %v, want hello", hello)
+	}
+}
+
+func TestWebSocketRejectsMissingToken(t *testing.T) {
+	h := newHarness(t)
+	c, _, err := websocket.DefaultDialer.Dial(wsURL(h, ""), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+	// Gorilla has no 401 upgrade path: the server accepts then closes 4401.
+	for {
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, _, err := c.ReadMessage(); err != nil {
+			if ce, ok := err.(*websocket.CloseError); ok && ce.Code == 4401 {
+				return
+			}
+			t.Fatalf("close error = %v, want 4401", err)
+		}
+	}
+}

@@ -1,7 +1,10 @@
-# RControl wire protocol — v1 (LAN only)
+# RControl wire protocol — v1
 
 Transport: HTTP + WebSocket on one TCP port. Default `7945`.
 Discovery: UDP port `7946`.
+Remote access (optional): a Cloudflare quick tunnel in front of the same port,
+plus an announce channel on `ntfy.sh` that publishes the tunnel's current URL
+(§9). Nothing else changes: the same routes, the same auth, the same frames.
 
 ## 1. Discovery (UDP broadcast)
 
@@ -20,11 +23,16 @@ Server replies via unicast UDP JSON (one datagram):
   "addr": "192.168.1.20",
   "port": 7945,
   "version": 1,
-  "auth": true
+  "auth": true,
+  "remote": "https://calm-fox-rapid.trycloudflare.com"
 }
 ```
 
 `auth=false` means server runs with `--no-auth` and `/ws` accepts no token.
+
+`remote` (omitted when remote access is off) is the current public tunnel URL.
+A phone on the same Wi-Fi picks it up for free and stores it, so a changed
+address repairs itself without asking the announce channel.
 
 Android also supports manual IP entry — discovery is convenience only.
 
@@ -40,22 +48,81 @@ Content-Type: application/json
 {"pin": "482-913"}
 ```
 
-Responses:
+Scanned QR codes pair with a one-time code instead of the PIN:
 
-- `200 {"token":"<opaque>"}` — use as `?token=` on `/ws` and `/stream`
+```
+POST /pair
+Content-Type: application/json
+
+{"code": "XBTJFQN7"}
+```
+
+A pairing code is 8 characters from `ABCDEFGHJKMNPQRSTUVWXY346789` (no
+look-alikes), valid for **5 minutes**, and **single use**: redeeming it burns
+it, so a photo of the screen is worthless afterwards. Minting a new code
+invalidates the previous one. Codes are never persisted — a restart simply
+drops them. Comparison ignores case, spaces and dashes.
+
+Responses for both `pin` and `code`:
+
+- `200 {"token":"<opaque>","name":"DESKTOP-RICKY","id":"a3f1-…","port":7945,"remote":"https://…"}`
+  — one round trip is enough to finish setup on the phone (`remote` is omitted
+  when remote access is off)
 - `401 {"error":"bad pin"}` — wrong PIN
-- `423 {"error":"already paired"}` — not used in v1, token never expires
+- `401 {"error":"that QR code expired or was already used — refresh it on the PC"}`
+  — code is dead; mint a new one (the app shows this verbatim)
+- `400 {"error":"missing pin or code"}` — neither field present
+- `429 {"error":"too many attempts, wait a minute"}` with `Retry-After: 60`
+  — more than 10 attempts/min from one client
+- `423 {"error":"already paired"}` — not used in v1, the token never expires
+
+### 2b. Pairing deep link (what the QR contains)
+
+The settings page renders a QR with this link. A phone that scans it — with the
+rcontrol app or the stock camera app — is paired and configured without typing:
+
+```
+rcontrol://pair?v=1&c=XBTJFQN7&h=http%3A%2F%2F192.168.1.20%3A7945
+   &r=https%3A%2F%2Fcalm-fox.trycloudflare.com&n=DESKTOP-RICKY&id=a3f1c9d2
+```
+
+| param | meaning |
+|-------|---------|
+| `v`   | link version (1); a higher value must be refused, not guessed |
+| `c`   | one-time pairing code |
+| `h`   | LAN base URL (optional) |
+| `r`   | public base URL (optional) |
+| `n`   | PC name, for the label |
+| `id`  | stable server id, so the phone can tell PCs apart |
+
+At least one of `h`/`r` is required. Parameters are percent-encoded and written
+in alphabetical order (`+` means space), so the same inputs always produce the
+same QR. **The long-lived token is never in a QR** — the phone trades the code
+for the token via `POST /pair`.
 
 Health (no auth):
 
 ```
-GET /health → 200 {"ok":true,"version":1,"name":"..."}
+GET /health → 200 {"ok":true,"version":1,"name":"DESKTOP-RICKY","remote":"https://…"}
 ```
 
-## 3. Control + screen (WebSocket)
+## 3. Authentication
+
+Every route except `/health` and `/pair` needs the token. Send it in a header:
 
 ```
-GET /ws?token=<token>
+X-RControl-Token: <token>
+```
+
+`Authorization: Bearer <token>` is also accepted. `?token=<token>` still works
+for curl and old builds, but it is deprecated: over a tunnel the URL is written
+into proxy logs, and a token must never be logged. A present-but-wrong header is
+never ignored in favour of a valid query token.
+
+## 3b. Control + screen (WebSocket)
+
+```
+GET /ws            (with the auth header above)
 ```
 
 Auth failure → close code `4401`.
@@ -95,9 +162,17 @@ GET /stream?token=<token> → multipart/x-mixed-replace JPEG stream
 Useful for debugging with `curl` / browser. Android uses WebSocket by default.
 
 ## 5. Security model (v1)
-- Opaque 32-byte token, constant-time compare.
-- No TLS (LAN assumption). Bind `0.0.0.0` but log a warning.
-- Rate-limit `/pair` (max 10 attempts/min per IP) — prevents PIN brute force.
+- Opaque 32-byte token, constant-time compare; preferred in a header, never
+  logged (`§3`).
+- No TLS locally (LAN assumption). Remotely, TLS is terminated at Cloudflare,
+  so the token crosses the internet encrypted; the tunnel origin is
+  `http://127.0.0.1:<port>`, so the tunnel is the only remote path.
+- Rate-limit `/pair` (max 10 attempts/min per client) — prevents PIN brute
+  force. Behind the tunnel the real client is taken from `CF-Connecting-IP`,
+  otherwise one phone would exhaust a shared loopback bucket.
+- Pairing codes: 8 chars, 5-minute TTL, single use (`§2`).
+- Remote access is opt-in per PC and can be switched off at any time, which
+  kills the tunnel and the public URL with it.
 - App launching: `apps.json` allowlist plus Start Menu search. Start Menu ids
   are validated to stay inside the real Start Menu / applications dirs; the
   phone sees ids + labels, never command paths.
@@ -199,3 +274,103 @@ sign-in desktop), types the secret and presses Enter.
 Note: while the secure sign-in desktop is up, screen capture (which runs in
 the user session on the default desktop) returns no frames, so the stream
 freezes until the unlock succeeds or the user signs in at the keyboard.
+
+## 9. Remote access (optional)
+
+Off by default; enabled from the settings page (or `"remote": true` in
+`~/.rcontrol/config.json`).
+
+### 9a. Tunnel
+
+The server runs **cloudflared** (`cloudflared.exe`, downloaded once into
+`~/.rcontrol` on first enable) as a child process:
+
+```
+cloudflared tunnel --url http://127.0.0.1:<port> --no-autoupdate \
+            --metrics 127.0.0.1:20241
+```
+
+A *quick tunnel* needs no Cloudflare account, no domain and no port forwarding,
+and works behind CGNAT — that is what keeps remote access zero-setup. In
+exchange Cloudflare assigns a random hostname:
+
+```
+https://<words>-<words>-<words>-<words>.trycloudflare.com
+```
+
+which **changes every time cloudflared starts**. The server reads it from the
+metrics endpoint (`GET 127.0.0.1:20241/quicktunnel` →
+`{"hostname":"…"}`) and, as a fallback for older builds, greps its log output
+for `https://*.trycloudflare.com`. The process is supervised: it restarts with
+exponential backoff (5 s → 2 min) and the URL is advertised again.
+
+### 9b. Announce channel
+
+So the phone can learn a URL it was never told, the server publishes it to
+`https://ntfy.sh` — a public pub/sub service with no accounts.
+
+Topic, derived from the pairing token (**one-way**, so the topic is a
+capability rather than a leak):
+
+```
+topic = "rc-" + hex(sha256("rcontrol/announce/v1:" + token))[:16]
+```
+
+Message (`POST https://ntfy.sh/<topic>`, body is the JSON below, headers
+`Cache: yes`, `X-Title: rcontrol`, `X-Priority: low`):
+
+```json
+{
+  "v": 1,
+  "id": "a3f1c9d2",
+  "url": "https://calm-fox-rapid.trycloudflare.com",
+  "ts": "2025-01-14T20:31:07Z",
+  "sig": "e9229598dd013602bc9c55c60f92fd4f"
+}
+```
+
+```
+sig = hex(HMAC-SHA256(token, id + "\n" + url + "\n" + ts))[:32]
+```
+
+The signature is the anti-hijack measure: without it, anyone who learned the
+topic could announce *their* server and harvest the token from the phone. The
+phone verifies the signature **and** that `id` matches the PC it was paired
+with, and ignores anything else.
+
+Published when the URL changes, on startup, and on a **6-hour heartbeat** —
+`Cache: yes` keeps a message readable for roughly 12 hours, so a fresh record
+is almost always available. Publishing failures retry at 0 s / 3 s / 10 s.
+
+The phone reads it back with:
+
+```
+GET https://ntfy.sh/<topic>/json?poll=1&since=all
+```
+
+one JSON event per line; keep events with `"event":"message"`, parse
+`message`, verify `sig`, and take the newest by `time`. A phone that was offline
+for a while still finds the latest address in the cache. Right after a publish
+the read can come back empty while the service replicates, so the client retries
+once.
+
+### 9c. Connect order (phone side)
+
+1. **LAN** — `http://<host>:<port>/health`. Fastest, and the reply carries the
+   current `remote` URL, which the phone stores.
+2. **Known tunnel URL** — `https://…/health`.
+3. **Announce channel** — resolve (§9b), verify, then `https://…/health`.
+
+Wake-on-LAN still cannot cross the internet: waking a sleeping PC needs an
+always-on device in the house (the phone's configurable wake request can point
+at one) or a manual power-on.
+
+### 9d. Settings API (loopback only, no auth — the page is local)
+
+- `GET /api/pair` → `{"link":"rcontrol://pair?…","code":"XBTJFQN7","lan":"…","remote":"…","expiresIn":299}`
+  (mints a code if none is active, reuses the active one otherwise, so reloading
+  the page does not invalidate the QR in front of you)
+- `GET /api/qr.png?size=320` → `image/png` of the current link, `no-store`
+- `POST /api/paircode` → `{"code":"…","expiresAt":"…","expiresIn":300}`
+- `POST /api/remote` body `{"enabled":true|false}` → applies and persists
+- `GET /api/state` → adds `remote{state,url,detail,topic,published,lastAnnounceAge,announceError}`

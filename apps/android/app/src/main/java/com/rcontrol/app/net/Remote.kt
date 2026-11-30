@@ -1,6 +1,7 @@
 package com.rcontrol.app.net
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -87,15 +88,21 @@ suspend fun resolveRemoteUrl(
     // since=all asks for the cached messages, so a phone that was offline for a
     // while still finds the most recent address.
     val url = announceBase.trimEnd('/') + "/" + topic + "/json?poll=1&since=all"
-    try {
-        client.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
-            if (!resp.isSuccessful) return@withContext null
-            val body = resp.body?.string().orEmpty()
-            newestAnnouncement(token, serverId, body)?.url
+    // A publish that just happened can still read back empty while the service
+    // replicates it, so try twice before giving up.
+    repeat(2) { attempt ->
+        if (attempt > 0) delay(700)
+        try {
+            client.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val body = resp.body?.string().orEmpty()
+                newestAnnouncement(token, serverId, body)?.let { return@withContext it.url }
+            }
+        } catch (_: Exception) {
+            // Offline or the service is down: fall through to the next attempt.
         }
-    } catch (_: Exception) {
-        null
     }
+    null
 }
 
 /**

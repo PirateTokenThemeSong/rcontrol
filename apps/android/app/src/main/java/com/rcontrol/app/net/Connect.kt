@@ -78,7 +78,7 @@ suspend fun resolveTarget(
 ): Target? {
     if (host.isNotBlank()) {
         onStep(ConnectStep.LAN)
-        val lanBase = lanBase(host, port)
+        val lanBase = lanBaseOf(host, port)
         val info = health(lanBase, 2500)
         if (info != null) {
             val learned = info.remote
@@ -102,7 +102,7 @@ suspend fun resolveTarget(
 }
 
 /** http://host:port, tolerating a host that already carries a scheme. */
-fun lanBase(host: String, port: Int): String {
+fun lanBaseOf(host: String, port: Int): String {
     val h = host.trim()
     if (h.startsWith("http://") || h.startsWith("https://")) {
         return h.trimEnd('/')

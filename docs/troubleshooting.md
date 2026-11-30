@@ -3,14 +3,44 @@
 ## The phone can't find the PC
 
 - Both devices must be on the **same network**. Discovery uses UDP broadcast on
-  port **7946** and does not cross subnets or Tailscale — type the address
-  manually instead.
+  port **7946** and does not cross subnets — scan the QR code or type the
+  address manually instead.
 - Allow the server through Windows Firewall on **private** networks (TCP 7945,
   UDP 7946).
 - The server must be running (tray icon present) and you must be signed in — it
   needs your interactive session.
-- Over Tailscale, use the Tailscale address shown in the server settings and
-  make sure both devices are in the same tailnet.
+- At home, tap **Scan** on Home, or scan the QR code from the PC settings page.
+  Away from home, **Remote access** must be on (see below).
+
+## The QR code does not pair
+
+- Codes last **5 minutes** and work **once**. If the app says the code expired,
+  press **New code** on the PC (or just reload the page) and scan again.
+- The phone has to reach the PC: same Wi-Fi, or **Remote access** on. The link
+  under the QR shows which addresses it carries.
+- No camera? Type the PIN from the same page in the app under
+  Settings → Pairing.
+- If your camera app opens the link in a browser instead of rcontrol, the app is
+  not installed on that phone (or it is installed in another profile).
+
+## Remote access does not come up
+
+The settings page shows the reason next to the switch:
+
+- `preparing` — cloudflared is downloading. It needs internet and a moment; it
+  happens once. If it never finishes, check that
+  `%USERPROFILE%\.rcontrol\cloudflared.exe` can be written (antivirus?).
+- `connecting` — the tunnel is up but Cloudflare has not assigned an address
+  yet. Give it a few seconds.
+- `error` — read the detail line. A corporate or school network that blocks
+  QUIC usually still works (cloudflared falls back to HTTP/2), but a network
+  that blocks it entirely will not. It retries on its own.
+- `online` but the app still says offline — the app may be holding an old
+  address; pull the Home screen up (Connect retries and asks for the latest) or
+  reconnect.
+
+Remote access is not a VPN: it exposes only the rcontrol server, only at a
+random `trycloudflare.com` address, and only while the switch is on.
 
 ## Connect fails
 

@@ -21,15 +21,39 @@ cannot open it.
 
 PC name, how long the server has been running, whether the unlock helper is
 installed, and **every address** the server is reachable on — Ethernet, Wi-Fi,
-Tailscale and so on — each with a **Copy** button. Use one of those addresses in
-the app.
+VPN interfaces and so on — each with a **Copy** button. Usually you do not need
+them: scan the QR code instead.
 
-### Pairing
+### Connect your phone
 
-- **PIN** — the six digits you type once on the phone. **New PIN** rotates it.
-  Rotating the PIN does not disconnect phones that are already paired.
-- **Unpair all devices** — rotates the access token. Every phone must pair again
-  with the current PIN.
+The first card is a **QR code**. Open it on the PC, scan it with the phone (the
+rcontrol app, or just the camera app) and the app opens, pairs itself and
+connects — no typing, no addresses.
+
+- The code is valid for **5 minutes** and works **once**; when it lapses the
+  page mints a new one by itself. **New code** forces a refresh, **Copy link**
+  puts the link on your clipboard (handy for pasting into a chat to yourself).
+- **No camera?** Use the **Pairing** card: type the PIN in the app under
+  Settings → Pairing. **New PIN** rotates it; phones already paired stay paired.
+- **Unpair all devices** rotates the access token. Every phone must pair again.
+
+### Remote access
+
+Turn this on and the phone works **anywhere**: on mobile data, at school, on
+someone else's Wi-Fi.
+
+- The server downloads `cloudflared` once (into `%USERPROFILE%\.rcontrol`) and
+  opens a private Cloudflare tunnel. No account, no domain, no port forwarding,
+  and it works even if your provider puts you behind CGNAT.
+- Cloudflare hands out a random `https://….trycloudflare.com` address that
+  **changes every time the tunnel restarts**. You never type it: the app finds
+  the new one through a small announce channel (`ntfy.sh`), and while you are at
+  home it also picks it up straight from the LAN.
+- The status line tells you what is happening — `preparing` on first download,
+  `connecting`, `online` with the current address, or `error` with the reason.
+  It retries by itself; nothing to restart.
+- Turn it off and the public address disappears immediately. Nothing is exposed
+  while the switch is off, and the phone keeps working on the same Wi-Fi.
 
 ### Server
 
@@ -133,16 +157,24 @@ wake the computer"). Configure it in the app — see
 | `%USERPROFILE%\.rcontrol\token` | access token (rotate via *Unpair*) |
 | `%USERPROFILE%\.rcontrol\server_id` | stable id shown in discovery |
 | `%USERPROFILE%\.rcontrol\apps.json` | app allowlist |
-| `%USERPROFILE%\.rcontrol\config.json` | saved port |
+| `%USERPROFILE%\.rcontrol\config.json` | saved port and remote-access switch |
+| `%USERPROFILE%\.rcontrol\cloudflared.exe` | tunnel binary (downloaded on first use) |
 | `%ProgramData%\rcontrol\` | unlock helper, its token and log |
 
 Delete the folder to reset the server (you will need to pair again).
 
 ## Security
 
-- Every endpoint except `/health` and `/pair` requires the 32-byte token; `/pair`
-  is rate-limited to 10 attempts per minute per IP.
-- There is **no TLS** in v1. Use it on a network you trust, or over Tailscale.
+- Every endpoint except `/health` and `/pair` requires the 32-byte token, sent
+  in a header so it never lands in a log; `/pair` is rate-limited to 10 attempts
+  per minute per client.
+- QR pairing codes are single-use with a 5-minute life, and never contain the
+  token itself.
+- There is **no TLS on the LAN** (use a network you trust). Over the tunnel,
+  Cloudflare terminates TLS, so the token is encrypted on the way.
+- The tunnel only ever reaches `127.0.0.1`, and a third party cannot break into
+  it without the pairing token: the announce channel is keyed to that token and
+  every message is signed with it.
 - The settings page is loopback-only; the unlock helper listens on loopback with
   its own token.
 - `--no-auth` exists for testing and disables the token entirely — anyone on the
