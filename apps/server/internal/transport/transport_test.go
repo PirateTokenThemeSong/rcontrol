@@ -25,12 +25,20 @@ import (
 
 // ---- fakes (no real side effects) ----
 
-type fakeAuth struct{ token, pin, id string }
+type fakeAuth struct{ token, pin, id string; code string }
 
 func (f *fakeAuth) CheckToken(s string) bool { return s == f.token }
 func (f *fakeAuth) CheckPIN(s string) bool   { return strings.ReplaceAll(s, "-", "") == f.pin }
-func (f *fakeAuth) Token() string            { return f.token }
-func (f *fakeAuth) ServerID() string         { return f.id }
+func (f *fakeAuth) CheckPairCode(s string) bool {
+	s = strings.ToUpper(strings.NewReplacer("-", "", " ", "").Replace(s))
+	if s == "" || s != f.code {
+		return false
+	}
+	f.code = "" // single use, like the real store
+	return true
+}
+func (f *fakeAuth) Token() string    { return f.token }
+func (f *fakeAuth) ServerID() string { return f.id }
 
 type fakePower struct{ ran []power.Action }
 
@@ -116,6 +124,8 @@ type harness struct {
 	launcher *fakeLauncher
 	windows  *fakeWindows
 	unlock   *fakeUnlocker
+	auth     *fakeAuth
+	remote   string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -128,17 +138,20 @@ func newHarness(t *testing.T) *harness {
 		{ID: "22", Title: "Music", Minimized: true},
 	}}
 	mux := http.NewServeMux()
+	auth := &fakeAuth{token: "test-token", pin: "123456", id: "test-id", code: "ABCD2345"}
+	h := &harness{t: t, power: pw, launcher: ln, windows: win, unlock: un, auth: auth}
 	RegisterRoutes(mux, Deps{
 		HostName: "test-pc",
-		Auth:     &fakeAuth{token: "test-token", pin: "123456", id: "test-id"},
+		Auth:     auth,
 		Capturer: screen.NewCapturer(),
 		Power:    pw,
 		Launcher: ln,
 		Windows:  win,
 		Unlocker: un,
 		Port:     7945,
+		Remote:   func() string { return h.remote },
 	})
-	h := &harness{t: t, srv: httptest.NewServer(mux), power: pw, launcher: ln, windows: win, unlock: un}
+	h.srv = httptest.NewServer(mux)
 	t.Cleanup(h.srv.Close)
 	return h
 }
@@ -203,6 +216,101 @@ func TestPairRejectsBadPIN(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+}
+
+// A QR code pairs once, then is dead — a screenshot cannot be replayed.
+func TestPairWithQRCodeIsSingleUse(t *testing.T) {
+	h := newHarness(t)
+
+	first, err := http.Post(h.srv.URL+"/pair", "application/json", strings.NewReader(`{"code":"abcd2345"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Body.Close()
+	if first.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200", first.StatusCode)
+	}
+	var got map[string]any
+	if err := json.NewDecoder(first.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	// One request must be enough to finish setup on the phone.
+	if got["token"] != "test-token" || got["name"] != "test-pc" || got["id"] != "test-id" {
+		t.Fatalf("pair response = %v", got)
+	}
+
+	again, err := http.Post(h.srv.URL+"/pair", "application/json", strings.NewReader(`{"code":"ABCD2345"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Body.Close()
+	if again.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replay status = %d, want 401", again.StatusCode)
+	}
+}
+
+func TestPairRequiresCredential(t *testing.T) {
+	h := newHarness(t)
+	resp, err := http.Post(h.srv.URL+"/pair", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+}
+
+// The tunnel URL must reach the phone without any typing.
+func TestHealthAdvertisesRemote(t *testing.T) {
+	h := newHarness(t)
+	h.remote = "https://abc-def.trycloudflare.com"
+	resp, err := http.Get(h.srv.URL + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if body["remote"] != h.remote {
+		t.Fatalf("remote = %v, want %q", body["remote"], h.remote)
+	}
+}
+
+// Behind cloudflared the peer is loopback; the real client must be rate-limited.
+func TestPairRateLimitUsesForwardedIP(t *testing.T) {
+	h := newHarness(t)
+	for i := 0; i < 10; i++ {
+		req, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/pair", strings.NewReader(`{"pin":"000-000"}`))
+		req.Header.Set("CF-Connecting-IP", "203.0.113.9")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	// This client IP has spent its budget; a different one still works.
+	req, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/pair", strings.NewReader(`{"pin":"000-000"}`))
+	req.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", resp.StatusCode)
+	}
+
+	req2, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/pair", strings.NewReader(`{"pin":"000-000"}`))
+	req2.Header.Set("CF-Connecting-IP", "198.51.100.7")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("other IP status = %d, want 401 (its own budget)", resp2.StatusCode)
 	}
 }
 

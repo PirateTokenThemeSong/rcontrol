@@ -32,12 +32,15 @@ type Deps struct {
 	Windows  WindowManager
 	Unlocker Unlocker
 	Port     int
+	// Remote reports the current public tunnel URL, if remote access is up.
+	Remote func() string
 }
 
 // AuthChecker validates tokens and PINs (implemented by internal/auth.Store).
 type AuthChecker interface {
 	CheckToken(string) bool
 	CheckPIN(string) bool
+	CheckPairCode(string) bool
 	Token() string
 	ServerID() string
 }
@@ -93,31 +96,65 @@ func RegisterRoutes(mux *http.ServeMux, d Deps) {
 	unlockLim := newPairLimiter()
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"ok": true, "version": 1, "name": d.HostName})
+		body := map[string]any{"ok": true, "version": 1, "name": d.HostName}
+		if u := d.remoteURL(); u != "" {
+			body["remote"] = u
+		}
+		writeJSON(w, 200, body)
 	})
 
+	// /pair accepts either the typed PIN or the one-time code from a QR.
+	// Both are rate-limited per client IP so a public tunnel cannot be
+	// brute-forced; the code is additionally single-use and short-lived.
 	mux.HandleFunc("/pair", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSON(w, 405, map[string]any{"error": "POST only"})
 			return
 		}
-		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if !lim.allow(ip) {
-			writeJSON(w, 429, map[string]any{"error": "too many attempts"})
+		if !lim.allow(clientIP(r)) {
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, 429, map[string]any{"error": "too many attempts, wait a minute"})
 			return
 		}
 		var body struct {
-			PIN string `json:"pin"`
+			PIN  string `json:"pin"`
+			Code string `json:"code"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, 400, map[string]any{"error": "bad json"})
 			return
 		}
-		if !d.Auth.CheckPIN(body.PIN) {
-			writeJSON(w, 401, map[string]any{"error": "bad pin"})
+
+		ok := false
+		switch {
+		case strings.TrimSpace(body.Code) != "":
+			ok = d.Auth.CheckPairCode(body.Code)
+			if !ok {
+				writeJSON(w, 401, map[string]any{"error": "that QR code expired or was already used — refresh it on the PC"})
+				return
+			}
+		case strings.TrimSpace(body.PIN) != "":
+			ok = d.Auth.CheckPIN(body.PIN)
+			if !ok {
+				writeJSON(w, 401, map[string]any{"error": "bad pin"})
+				return
+			}
+		default:
+			writeJSON(w, 400, map[string]any{"error": "missing pin or code"})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"token": d.Auth.Token()})
+
+		// Name/id/remote let the app finish setup with one request.
+		resp := map[string]any{
+			"token": d.Auth.Token(),
+			"name":  d.HostName,
+			"id":    d.Auth.ServerID(),
+			"port":  d.Port,
+		}
+		if u := d.remoteURL(); u != "" {
+			resp["remote"] = u
+		}
+		writeJSON(w, 200, resp)
 	})
 
 	mux.HandleFunc("/apps", func(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +276,7 @@ func RegisterRoutes(mux *http.ServeMux, d Deps) {
 			writeJSON(w, 400, map[string]any{"error": "missing secret"})
 			return
 		}
-		if !unlockLim.allow(ipOf(r)) {
+		if !unlockLim.allow(clientIP(r)) {
 			writeJSON(w, 429, map[string]any{"error": "too many unlock attempts"})
 			return
 		}
@@ -546,6 +583,28 @@ func ipOf(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return ip
+}
+
+// clientIP is the address to rate-limit on. Behind cloudflared every request
+// arrives from loopback, so the tunnel's CF-Connecting-IP is authoritative
+// there; without it a single remote client would exhaust the shared bucket.
+func clientIP(r *http.Request) string {
+	ip := ipOf(r)
+	if ip != "127.0.0.1" && ip != "::1" {
+		return ip
+	}
+	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+		return cf
+	}
+	return ip
+}
+
+// remoteURL reports the public tunnel URL when remote access is enabled.
+func (d Deps) remoteURL() string {
+	if d.Remote == nil {
+		return ""
+	}
+	return d.Remote()
 }
 
 func clamp(v, lo, hi int) int {

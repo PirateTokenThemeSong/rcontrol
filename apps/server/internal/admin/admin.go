@@ -24,6 +24,8 @@ type Auth interface {
 	PIN() string
 	RotatePIN() (string, error)
 	RotateToken() (string, error)
+	NewPairCode() (string, time.Time)
+	PairCode() (string, time.Time, bool)
 }
 
 // Startup controls the login entry.
@@ -45,6 +47,8 @@ type Deps struct {
 	Quit       func()
 	Restart    func() error
 	OpenFolder func()
+	// Remote reports tunnel state for the settings page (nil = feature off).
+	Remote func() any
 }
 
 // Serve starts the settings server on addr (loopback only).
@@ -101,6 +105,18 @@ func Serve(addr string, d Deps) (*http.Server, error) {
 			return
 		}
 		jsonOut(w, 200, map[string]any{"pin": pin})
+	})
+	mux.HandleFunc("/api/paircode", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			jsonOut(w, 405, map[string]any{"error": "POST only"})
+			return
+		}
+		code, exp := d.Auth.NewPairCode()
+		jsonOut(w, 200, map[string]any{
+			"code":      code,
+			"expiresAt": exp.UTC().Format(time.RFC3339),
+			"expiresIn": int(time.Until(exp).Seconds()),
+		})
 	})
 	mux.HandleFunc("/api/unpair", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -200,6 +216,15 @@ func (d Deps) state() map[string]any {
 		"dataDir":   d.DataDir,
 		"helper":    d.Helper != nil && d.Helper(),
 		"addresses": addresses(),
+	}
+	if code, exp, ok := d.Auth.PairCode(); ok {
+		s["pairCode"] = code
+		s["pairCodeExpiresIn"] = int(time.Until(exp).Seconds())
+	}
+	if d.Remote != nil {
+		if st := d.Remote(); st != nil {
+			s["remote"] = st
+		}
 	}
 	return s
 }

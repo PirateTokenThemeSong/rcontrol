@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Store holds persistent credentials.
@@ -20,6 +21,10 @@ type Store struct {
 	serverID string
 	pin      string
 	token    string
+	// pairCode is the ephemeral QR pairing secret: one active code, short TTL,
+	// single use. Never persisted — a restart simply invalidates it.
+	pairCode    string
+	pairExpires time.Time
 }
 
 // Dir returns the config directory.
@@ -151,6 +156,71 @@ func genPIN() string {
 	n := int(b[0])<<16 | int(b[1])<<8 | int(b[2])
 	n %= 1000000
 	return fmt.Sprintf("%06d", n)
+}
+
+// pairAlphabet omits characters that are easy to confuse when read off a
+// screen or dictated over the phone (0/O, 1/I/L, 2/Z, 5/S).
+const pairAlphabet = "ABCDEFGHJKMNPQRSTUVWXY346789"
+
+// PairCodeTTL is how long a QR pairing code stays valid.
+const PairCodeTTL = 5 * time.Minute
+
+// NewPairCode mints a fresh single-use pairing code, invalidating any previous
+// one. The admin panel shows it inside the QR and refreshes it before expiry.
+func (s *Store) NewPairCode() (string, time.Time) {
+	n := len(pairAlphabet)
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	code := make([]byte, len(b))
+	for i, v := range b {
+		code[i] = pairAlphabet[int(v)%n]
+	}
+	exp := time.Now().Add(PairCodeTTL)
+	s.mu.Lock()
+	s.pairCode = string(code)
+	s.pairExpires = exp
+	s.mu.Unlock()
+	return string(code), exp
+}
+
+// PairCode returns the active code and its expiry; ok is false once it is
+// used, expired, or at the first run before anyone asked for a QR.
+func (s *Store) PairCode() (code string, expires time.Time, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.pairCode == "" || time.Now().After(s.pairExpires) {
+		return "", time.Time{}, false
+	}
+	return s.pairCode, s.pairExpires, true
+}
+
+// CheckPairCode reports whether code is the active pairing code. A match burns
+// the code, so a leaked screenshot cannot be replayed.
+func (s *Store) CheckPairCode(code string) bool {
+	code = strings.ToUpper(normalizePairCode(code))
+	if len(code) != 8 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pairCode == "" || time.Now().After(s.pairExpires) {
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(code), []byte(s.pairCode)) != 1 {
+		return false
+	}
+	s.pairCode = ""
+	s.pairExpires = time.Time{}
+	return true
+}
+
+func normalizePairCode(c string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '-' || r == ' ' || r == '\t' {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(c))
 }
 
 func normalizePIN(p string) string {
