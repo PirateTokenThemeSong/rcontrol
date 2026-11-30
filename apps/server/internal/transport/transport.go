@@ -81,7 +81,23 @@ type WindowManager interface {
 
 // authorized reports whether the request carries a valid token (or auth is off).
 func (d Deps) authorized(r *http.Request) bool {
-	return d.NoAuth || d.Auth.CheckToken(r.URL.Query().Get("token"))
+	return d.NoAuth || d.Auth.CheckToken(tokenFromRequest(r))
+}
+
+// tokenFromRequest reads the pairing token, preferring a header over the query
+// string. Over the tunnel the URL passes through Cloudflare, which logs request
+// paths, so the token must not live in one; the query form stays supported for
+// older builds and for hand-typed browser checks.
+func tokenFromRequest(r *http.Request) string {
+	if h := strings.TrimSpace(r.Header.Get("Authorization")); h != "" {
+		if len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
+			return strings.TrimSpace(h[7:])
+		}
+	}
+	if v := strings.TrimSpace(r.Header.Get("X-RControl-Token")); v != "" {
+		return v
+	}
+	return r.URL.Query().Get("token")
 }
 
 var upgrader = websocket.Upgrader{

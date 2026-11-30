@@ -617,3 +617,37 @@ func TestUnlockEndpoint(t *testing.T) {
 		t.Fatalf("helper error: status = %d, want 400", resp.StatusCode)
 	}
 }
+
+// The token must be acceptable in a header, so it never appears in a URL that
+// Cloudflare would log.
+func TestAuthAcceptsHeaderToken(t *testing.T) {
+	h := newHarness(t)
+	for _, header := range []string{"Authorization", "X-RControl-Token"} {
+		req, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/apps", nil)
+		if header == "Authorization" {
+			req.Header.Set(header, "Bearer test-token")
+		} else {
+			req.Header.Set(header, "test-token")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s auth status = %d, want 200", header, resp.StatusCode)
+		}
+	}
+
+	// A bad header must not fall through to a valid query token.
+	req, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/apps?token=test-token", nil)
+	req.Header.Set("Authorization", "Bearer nope")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("status = %d, want 401 when the header is wrong", resp.StatusCode)
+	}
+}
