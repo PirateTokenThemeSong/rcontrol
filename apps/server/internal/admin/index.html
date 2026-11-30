@@ -33,6 +33,26 @@
   .field.wide { grid-column: 1 / -1; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .pin { font-size: 30px; letter-spacing: 3px; margin: 2px 0 12px; }
+  .pairGrid { display: grid; grid-template-columns: auto 1fr; gap: 20px; align-items: center; }
+  .pairGrid > .pairText { min-width: 0; }
+  @media (max-width: 640px) {
+    .pairGrid { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+    .pairGrid .row { justify-content: center; }
+  }
+  /* QR codes need a light quiet zone: rendering one on the dark panel makes
+     phone cameras struggle, especially on a dimmed display. */
+  .qrFrame { background: #fff; padding: 12px; border-radius: 18px; line-height: 0; }
+  .qrFrame img { width: 216px; height: 216px; display: block; image-rendering: pixelated; }
+  .pairTitle { font-size: 17px; font-weight: 600; }
+  .pairLink { font-size: 11px; color: var(--dim); word-break: break-all; margin-top: 10px;
+              background: var(--ink); border: 1px solid var(--line); border-radius: 10px;
+              padding: 8px 10px; }
+  .timer { font-variant-numeric: tabular-nums; }
+  .stateRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .dot.start { background: var(--warn); }
+  .dot.bad { background: var(--bad); }
+  .badText { color: var(--bad); font-size: 12px; }
+  .okText { color: var(--ok); font-size: 12px; }
   .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   button { font: inherit; border-radius: 12px; padding: 10px 16px; border: 1px solid transparent;
            cursor: pointer; background: var(--ice); color: #03191C; font-weight: 600; }
@@ -86,6 +106,39 @@
     <div class="spacer"></div>
     <span class="pill"><i class="dot ok"></i><span id="running" data-i18n="running">running</span></span>
   </header>
+
+  <section class="card">
+    <div class="label" data-i18n="connectTitle">Connect your phone</div>
+    <div class="pairGrid">
+      <div class="qrFrame"><img id="qr" alt="pairing QR" src="/api/qr.png"></div>
+      <div class="pairText">
+        <div class="pairTitle" data-i18n="connectHeadline">Scan this with the rcontrol app</div>
+        <div class="hint" data-i18n="connectHint">Your camera app works too: the link opens rcontrol and pairs itself. No typing.</div>
+        <div class="row" style="margin-top:12px">
+          <span class="pill"><i class="dot ok" id="qrDot"></i><span class="timer" id="qrTimer">—</span></span>
+          <button class="ghost" id="newCode" data-i18n="newCode">New code</button>
+          <button class="ghost" id="copyLink" data-i18n="copyLink">Copy link</button>
+        </div>
+        <div class="pairLink mono" id="pairLink">—</div>
+        <div class="hint" id="pairFallback"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row" style="align-items:flex-start">
+      <div style="flex:1">
+        <div class="label" style="margin-bottom:4px" data-i18n="remote">Remote access</div>
+        <div style="font-weight:600" data-i18n="remoteTitle">Use it outside your Wi-Fi</div>
+        <div class="hint" data-i18n="remoteHint">Opens a private Cloudflare tunnel so the phone works on mobile data. The address changes each start — the app finds the new one by itself.</div>
+      </div>
+      <label class="switch" style="margin-top:4px">
+        <input type="checkbox" id="remote">
+        <span class="track"></span>
+      </label>
+    </div>
+    <div id="remoteBox" style="margin-top:14px"></div>
+  </section>
 
   <section class="card">
     <div class="label" data-i18n="status">Status</div>
@@ -237,7 +290,8 @@ function render(s) {
   $("host").textContent = s.host || "—";
   $("uptime").textContent = Number.isFinite(s.uptimeSeconds) ? fmtUptime(s.uptimeSeconds) : "—";
   $("pin").textContent = s.pin || "—";
-  $("port").value = s.port;
+  // Never overwrite the field while the user is typing a new port.
+  if (document.activeElement !== $("port")) $("port").value = s.port;
   $("startup").checked = !!s.startup;
   $("dataDir").textContent = s.dataDir || "—";
   $("version").textContent = t("versionLine", s.version);
@@ -279,6 +333,139 @@ function render(s) {
     row.appendChild(copy);
     box.appendChild(row);
   }
+
+  renderRemote(s.remote);
+}
+
+// ---- pairing QR ----
+
+// pair keeps the last /api/pair answer so the countdown can tick without
+// re-fetching, and so the <img> is only reloaded when the code actually
+// changes (reloading it every tick would flicker mid-scan).
+let pair = { code: "", link: "", expiresIn: 0, at: 0, busy: false };
+
+function fmtClock(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m + ":" + String(s).padStart(2, "0");
+}
+
+async function refreshPair() {
+  if (pair.busy) return;
+  pair.busy = true;
+  try {
+    const r = await fetch("/api/pair", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    const changed = d.code !== pair.code;
+    pair = { code: d.code, link: d.link, expiresIn: d.expiresIn, at: Date.now(), busy: false };
+    $("pairLink").textContent = d.link || "—";
+    if (changed) $("qr").src = "/api/qr.png?c=" + encodeURIComponent(d.code);
+
+    // Tell the user what the link covers, and what is still missing.
+    const notes = [];
+    if (!d.lan) notes.push(t("noLan"));
+    if (d.remote) notes.push(t("remoteReady"));
+    else notes.push(t("noRemoteYet"));
+    $("pairFallback").textContent = notes.join(" · ");
+    tickPair();
+  } catch (_) {
+    pair.busy = false;
+  }
+}
+
+function tickPair() {
+  const left = Math.max(0, pair.expiresIn - Math.floor((Date.now() - pair.at) / 1000));
+  const live = left > 0 && !!pair.code;
+  $("qrTimer").textContent = live ? t("codeValid", fmtClock(left)) : t("codeExpired");
+  $("qrDot").className = "dot " + (live ? "ok" : "bad");
+  // An expired code is dead (single use, short TTL); mint a fresh one so the
+  // QR on screen is always scannable.
+  if (!live && pair.code) {
+    pair.code = "";
+    refreshPair();
+  }
+}
+
+// ---- remote access ----
+
+const REMOTE_TONE = { online: "ok", starting: "start", preparing: "start", error: "bad", off: "" };
+const REMOTE_LABEL = {
+  off: "remoteOff",
+  preparing: "remotePreparing",
+  starting: "remoteStarting",
+  online: "remoteOnline",
+  error: "remoteError",
+};
+
+function renderRemote(r) {
+  const box = $("remoteBox");
+  if (!box) return;
+  const enabled = !!(r && r.enabled);
+  $("remote").checked = enabled;
+  box.innerHTML = "";
+  if (!r) return;
+
+  const state = r.state || (enabled ? "starting" : "off");
+  const row = document.createElement("div");
+  row.className = "stateRow";
+
+  const pill = document.createElement("span");
+  pill.className = "pill";
+  const dot = document.createElement("i");
+  dot.className = "dot " + (REMOTE_TONE[state] || "");
+  const label = document.createElement("span");
+  label.textContent = t(REMOTE_LABEL[state] || "remoteOff");
+  pill.append(dot, label);
+  row.appendChild(pill);
+
+  if (r.url) {
+    const url = document.createElement("span");
+    url.className = "mono";
+    url.style.fontSize = "12px";
+    url.textContent = r.url.replace(/^https:\/\//, "");
+    row.appendChild(url);
+
+    const copy = document.createElement("button");
+    copy.className = "ghost copy";
+    copy.textContent = t("copy");
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(r.url);
+        toast(t("copied", r.url));
+      } catch (_) {
+        toast(t("copyFailed"), true);
+      }
+    };
+    row.appendChild(copy);
+  }
+  box.appendChild(row);
+
+  // Detail line: what it is doing, or why it is not working.
+  const note = document.createElement("div");
+  note.className = state === "error" ? "badText" : "hint";
+  if (state === "error") {
+    note.textContent = r.detail || t("remoteErrorHint");
+  } else if (state === "preparing") {
+    note.textContent = t("remotePreparingHint");
+  } else if (state === "starting") {
+    note.textContent = t("remoteStartingHint");
+  } else if (state === "online") {
+    const age = typeof r.lastAnnounceAge === "number" ? fmtAgo(r.lastAnnounceAge) : t("never");
+    note.textContent = r.announceError
+      ? t("announceFailed", r.announceError)
+      : t("announced", age);
+    if (r.announceError) note.className = "badText";
+  } else {
+    note.textContent = t("remoteOffHint");
+  }
+  box.appendChild(note);
+}
+
+function fmtAgo(sec) {
+  if (sec < 90) return t("agoSeconds", Math.max(1, Math.round(sec)));
+  if (sec < 5400) return t("agoMinutes", Math.round(sec / 60));
+  return t("agoHours", Math.round(sec / 3600));
 }
 
 async function load() {
@@ -295,6 +482,37 @@ $("newPin").onclick = async () => {
     $("pin").textContent = d.pin;
     toast(t("newPinToast", d.pin));
   } catch (e) { toast(e.message, true); }
+};
+
+$("newCode").onclick = async () => {
+  pair.code = "";
+  await refreshPair();
+};
+
+$("copyLink").onclick = async () => {
+  if (!pair.link) return;
+  try {
+    await navigator.clipboard.writeText(pair.link);
+    toast(t("linkCopied"));
+  } catch (_) {
+    toast(t("copyFailed"), true);
+  }
+};
+
+$("remote").onchange = async (ev) => {
+  const want = ev.target.checked;
+  ev.target.disabled = true;
+  try {
+    await post("/api/remote", { enabled: want });
+    toast(want ? t("remoteOn") : t("remoteOffToast"));
+    await load();
+    await refreshPair();
+  } catch (e) {
+    ev.target.checked = !want;
+    toast(e.message, true);
+  } finally {
+    ev.target.disabled = false;
+  }
 };
 
 $("unpair").onclick = async () => {
@@ -347,7 +565,16 @@ document.querySelectorAll(".langs button").forEach((b) => {
 (async () => {
   await loadLang();
   await load();
+  await refreshPair();
 })();
+
+// Live-ish updates: the tunnel URL appears (and changes) without a reload, and
+// an expired QR replaces itself instead of leaving a dead code on screen.
+setInterval(load, 3000);
+setInterval(tickPair, 1000);
+// Keep the pairing link in step with the tunnel: enabling remote access adds
+// the public URL to the QR the phone will scan.
+setInterval(refreshPair, 5000);
 </script>
 </body>
 </html>
