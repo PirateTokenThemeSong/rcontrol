@@ -29,6 +29,8 @@ data class ServerInfo(
     val host: String,
     val port: Int,
     val auth: Boolean,
+    /** Public tunnel URL when the PC has remote access on. */
+    val remote: String = "",
 )
 
 /** Scan LAN via UDP broadcast. Suspend-friendly: runs blocking IO on Dispatchers.IO. */
@@ -59,6 +61,7 @@ suspend fun discoverServers(
                     host = json.optString("addr", host).ifEmpty { host },
                     port = json.optInt("port", 7945),
                     auth = json.optBoolean("auth", true),
+                    remote = json.optString("remote").trimEnd('/'),
                 )
                 found[info.id] = info
             } catch (_: java.net.SocketTimeoutException) {
@@ -72,18 +75,71 @@ suspend fun discoverServers(
     found.values.toList()
 }
 
-/** Pair with PIN -> token (POST /pair). Returns token or throws. */
-suspend fun pairWithPin(host: String, port: Int, pin: String): String =
+/** A PC answered /pair and handed over everything setup needs. */
+data class PairedServer(
+    val token: String,
+    val name: String,
+    val id: String,
+    val remote: String,
+)
+
+/**
+ * Pairing failed. [expired] marks the QR-code case specifically, because the
+ * fix is different: mint a new code on the PC rather than check the PIN.
+ */
+class PairException(message: String, val expired: Boolean = false) : Exception(message)
+
+/**
+ * POST /pair with either the typed PIN or the one-time code from a QR.
+ * [base] is a base URL (http://ip:port or an https tunnel).
+ */
+suspend fun pairWith(base: String, pin: String = "", code: String = ""): PairedServer =
     withContext(Dispatchers.IO) {
-        val client = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
-        val body = JSONObject().put("pin", pin).toString().toRequestBody(JSON_MEDIA)
-        val req = Request.Builder().url("http://$host:$port/pair").post(body).build()
-        client.newCall(req).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IllegalArgumentException("Pair failed (${resp.code}): $text")
-            JSONObject(text).getString("token")
+        val client = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
+        val payload = JSONObject()
+        if (code.isNotBlank()) payload.put("code", code.trim()) else payload.put("pin", pin.trim())
+        val req = Request.Builder()
+            .url(base.trimEnd('/') + "/pair")
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        try {
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val why = try {
+                        JSONObject(text).optString("error")
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    if (resp.code == 401 && code.isNotBlank()) {
+                        throw PairException(
+                            why.ifBlank { "that QR code expired" },
+                            expired = true,
+                        )
+                    }
+                    throw PairException(why.ifBlank { "pairing failed (HTTP ${resp.code})" })
+                }
+                val json = JSONObject(text)
+                PairedServer(
+                    token = json.optString("token"),
+                    name = json.optString("name"),
+                    id = json.optString("id"),
+                    remote = json.optString("remote").trimEnd('/'),
+                )
+            }
+        } catch (e: PairException) {
+            throw e
+        } catch (e: Exception) {
+            throw PairException(e.message ?: "cannot reach the PC")
         }
     }
+
+/** Pair with a PIN, keeping the older call shape for Settings. */
+suspend fun pairWithPin(base: String, pin: String): PairedServer = pairWith(base, pin = pin)
+
+/** Attaches the pairing token as a header: URLs land in proxy logs, tokens must not. */
+fun Request.Builder.rcontrolToken(token: String): Request.Builder =
+    if (token.isBlank()) this else header("X-RControl-Token", token.trim())
 
 enum class PowerAction(val wire: String) {
     Shutdown("shutdown"), Reboot("reboot"), Sleep("sleep"), Lock("lock"), Display("display")
@@ -95,8 +151,7 @@ enum class PowerAction(val wire: String) {
  */
 class RControlClient(
     private val scope: CoroutineScope,
-    private val host: String,
-    private val port: Int,
+    private val base: String,
     private val token: String,
     private val fps: Int = 5,
     private val jpeg: Int = 70,
@@ -115,8 +170,8 @@ class RControlClient(
     private var ws: WebSocket? = null
 
     fun connect() {
-        val url = "ws://$host:$port/ws?token=$token"
-        val req = Request.Builder().url(url).build()
+        val url = wsBase(base) + "/ws"
+        val req = Request.Builder().url(url).rcontrolToken(token).build()
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 status.value = "connected"

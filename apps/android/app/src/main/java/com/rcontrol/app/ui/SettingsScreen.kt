@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,7 +59,7 @@ import kotlin.math.roundToInt
  * it only writes to [Settings], which the other screens read.
  */
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onScan: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -117,12 +118,41 @@ fun SettingsScreen(onBack: () -> Unit) {
                             modifier = Modifier.weight(1f)
                         ) { v -> set { it.copy(port = v) } }
                     }
+                    SettingsField(
+                        stringResource(R.string.field_remote),
+                        s.remoteUrl,
+                        stringResource(R.string.placeholder_remote)
+                    ) { v -> set { it.copy(remoteUrl = v.trim()) } }
+                    Text(
+                        stringResource(R.string.remote_help),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+
                     if (s.token.isBlank()) {
                         Text(
                             stringResource(R.string.section_pairing),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 18.dp)
+                        )
+                        Button(
+                            onClick = onScan,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .padding(top = 10.dp)
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, null, modifier = Modifier.size(19.dp))
+                            Text(stringResource(R.string.action_scan_qr), modifier = Modifier.padding(start = 8.dp))
+                        }
+                        Text(
+                            stringResource(R.string.or_enter_pin),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 16.dp)
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -147,8 +177,15 @@ fun SettingsScreen(onBack: () -> Unit) {
                                     notice = null
                                     scope.launch {
                                         try {
-                                            val token = pairWithPin(s.host.trim(), s.portInt, pin.trim())
-                                            set { it.copy(token = token) }
+                                            val paired = pairWithPin(s.lanBase, pin.trim())
+                                            set {
+                                                it.copy(
+                                                    token = paired.token,
+                                                    pcName = paired.name.ifBlank { it.pcName },
+                                                    serverId = paired.id,
+                                                    remoteUrl = paired.remote.ifBlank { it.remoteUrl },
+                                                )
+                                            }
                                             pin = ""
                                             notice = ctx.getString(R.string.notice_paired) to false
                                         } catch (e: Exception) {

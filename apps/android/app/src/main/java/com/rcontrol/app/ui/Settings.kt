@@ -14,6 +14,14 @@ data class Settings(
     val port: String = "7945",
     val token: String = "",
     val pcName: String = "",
+    /** Stable id from the PC, used to pick its announcements out of the channel. */
+    val serverId: String = "",
+    /**
+     * Public tunnel base URL, e.g. https://calm-fox.trycloudflare.com.
+     * The PC changes it whenever cloudflared restarts; the app refreshes it
+     * automatically, so this is a cache rather than a user-facing setting.
+     */
+    val remoteUrl: String = "",
     // streaming
     val fps: Int = 5,
     val jpeg: Int = 70,
@@ -31,6 +39,12 @@ data class Settings(
     val portInt: Int get() = port.toIntOrNull() ?: 7945
     val wolPortInt: Int get() = wolPort.toIntOrNull() ?: 9
     val hasWakeMethod: Boolean get() = mac.isNotBlank() || wakeHttpEnabled
+
+    /** Base URL for the LAN path. */
+    val lanBase: String get() = if (host.isBlank()) "" else "http://${host.trim()}:$portInt"
+
+    /** True once a PC has handed us a token. */
+    val paired: Boolean get() = token.isNotBlank()
 
     /** Human label for the PC, falling back to its address. */
     val label: String get() = pcName.ifBlank { host.ifBlank { "Your PC" } }
@@ -66,6 +80,8 @@ fun loadSettings(ctx: Context): Settings {
         port = p.getString("port", "7945") ?: "7945",
         token = p.getString("token", "") ?: "",
         pcName = p.getString("pcName", "") ?: "",
+        serverId = p.getString("serverId", "") ?: "",
+        remoteUrl = p.getString("remoteUrl", "") ?: "",
         fps = p.getInt("fps", 5),
         jpeg = p.getInt("jpeg", 70),
         maxWidth = p.getInt("maxWidth", 960),
@@ -86,6 +102,8 @@ fun saveSettings(ctx: Context, s: Settings) {
         .putString("port", s.port)
         .putString("token", s.token)
         .putString("pcName", s.pcName)
+        .putString("serverId", s.serverId)
+        .putString("remoteUrl", s.remoteUrl)
         .putInt("fps", s.fps)
         .putInt("jpeg", s.jpeg)
         .putInt("maxWidth", s.maxWidth)

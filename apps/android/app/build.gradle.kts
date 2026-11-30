@@ -66,6 +66,12 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("org.json:json:20240303")
 
+    // QR scanning without camera permission (Play Services code scanner).
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+
+    // Plain JVM tests for the pure protocol logic (no device needed).
+    testImplementation("junit:junit:4.13.2")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

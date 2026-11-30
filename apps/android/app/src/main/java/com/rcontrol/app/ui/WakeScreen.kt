@@ -75,6 +75,8 @@ fun WakeScreen(
         saveSettings(ctx, settings)
         session.host = settings.host.trim()
         session.port = settings.port
+        session.base = settings.lanBase
+        session.remote = false
         session.pcName = settings.pcName
         busy = true
         error = ""
@@ -97,7 +99,7 @@ fun WakeScreen(
                     status = ctx.getString(R.string.wake_http_sent, code)
                 }
                 status = ctx.getString(R.string.wake_waiting)
-                val up = waitForServer(settings.host.trim(), settings.portInt, onTick = { s ->
+                val up = waitForServer(settings.lanBase, onTick = { s ->
                     status = ctx.getString(R.string.wake_waiting_tick, s)
                 })
                 if (up) {

@@ -23,6 +23,41 @@
     <string name="pill_auth">auth</string>
     <string name="pill_open">open</string>
 
+
+    <!-- Pairing by QR -->
+    <string name="action_scan_qr">Scan QR</string>
+    <string name="pair_title">Pairing</string>
+    <string name="pair_working">Pairing…</string>
+    <string name="pair_working_hint">Reaching your PC.</string>
+    <string name="pair_trying">Trying %1$s…</string>
+    <string name="pair_done">Paired</string>
+    <string name="pair_done_hint">Opening your PC.</string>
+    <string name="pair_expired_title">Code expired</string>
+    <string name="pair_expired_hint">The QR on your PC is only valid for a few minutes and works once. Press “New code” there, then scan again.</string>
+    <string name="pair_failed_title">Could not pair</string>
+    <string name="pair_unreachable">Your PC did not answer. Same Wi-Fi? Remote access on?</string>
+    <string name="pair_bad_qr_title">Not a pairing code</string>
+    <string name="pair_bad_qr_hint">That QR is not from rcontrol, or it is missing its pairing code. Show the rcontrol settings page on the PC and scan the code there.</string>
+    <string name="pair_enter_pin">Enter the PIN instead</string>
+    <string name="action_retry">Try again</string>
+    <string name="pill_pairing">pairing</string>
+    <string name="scan_unavailable">Scanner unavailable on this device — use your camera app, or type the PIN.</string>
+    <string name="scan_empty">Nothing scanned.</string>
+
+    <!-- Connecting -->
+    <string name="connect_step_lan">Looking on your Wi-Fi…</string>
+    <string name="connect_step_tunnel">Checking the remote link…</string>
+    <string name="connect_step_lookup">Asking your PC for its new address…</string>
+    <string name="connect_unreachable">Cannot reach your PC right now. Check it is on and that the app is paired.</string>
+    <string name="status_remote">remote</string>
+    <string name="home_via_remote">over the internet</string>
+
+    <!-- Settings: remote address -->
+    <string name="field_remote">Remote address</string>
+    <string name="placeholder_remote">https://…trycloudflare.com</string>
+    <string name="remote_help">Filled in automatically when your PC has remote access on. Clear it to stay on the Wi-Fi only.</string>
+    <string name="or_enter_pin">No camera? Enter the PIN shown on the PC.</string>
+
     <!-- Control -->
     <string name="cd_pc_screen">PC screen</string>
     <string name="cd_disconnect">Disconnect</string>
@@ -116,7 +151,7 @@
     <string name="placeholder_headers">Authorization: Bearer …</string>
     <string name="field_body">Body</string>
     <string name="placeholder_body">{\"mac\":\"…\"}</string>
-    <string name="about">rcontrol 0.1.0 · LAN only, no cloud, no TLS in v1.</string>
+    <string name="about">rcontrol 0.1.0 · Wi-Fi at home, Cloudflare tunnel on the go.</string>
 
     <!-- Wake -->
     <string name="wake_title">Wake</string>

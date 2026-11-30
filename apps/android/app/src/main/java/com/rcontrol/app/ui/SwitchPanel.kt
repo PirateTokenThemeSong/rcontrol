@@ -77,8 +77,7 @@ private val iconCache = java.util.Collections.synchronizedMap(HashMap<String, an
  */
 @Composable
 fun SwitchLaunchPanel(
-    host: String,
-    port: Int,
+    base: String,
     token: String,
     onAck: (String) -> Unit,
 ) {
@@ -97,9 +96,9 @@ fun SwitchLaunchPanel(
     var searching by remember { mutableStateOf(false) }
     var pinned by remember { mutableStateOf(loadPins(ctx)) }
 
-    LaunchedEffect(host, port, token) {
-        windows = try { fetchWindows(host, port, token) } catch (_: Exception) { emptyList() }
-        apps = try { fetchApps(host, port, token) } catch (_: Exception) { emptyList() }
+    LaunchedEffect(base, token) {
+        windows = try { fetchWindows(base, token) } catch (_: Exception) { emptyList() }
+        apps = try { fetchApps(base, token) } catch (_: Exception) { emptyList() }
     }
 
     // Search as you type (no Go button): debounce, then query the Start Menu.
@@ -111,32 +110,32 @@ fun SwitchLaunchPanel(
         }
         delay(300)
         searching = true
-        results = try { searchApps(host, port, token, query) } catch (_: Exception) { emptyList() }
+        results = try { searchApps(base, token, query) } catch (_: Exception) { emptyList() }
         searching = false
     }
 
     fun refreshWindows() {
         scope.launch {
             loadingWindows = true
-            windows = try { fetchWindows(host, port, token) } catch (_: Exception) { emptyList() }
+            windows = try { fetchWindows(base, token) } catch (_: Exception) { emptyList() }
             loadingWindows = false
         }
     }
 
     fun focus(w: RemoteWindow) {
         scope.launch {
-            val err = focusWindow(host, port, token, w.id)
+            val err = focusWindow(base, token, w.id)
             onAck(
                 if (err == null) ctx.getString(R.string.ack_focused, w.title)
                 else ctx.getString(R.string.ack_focus_failed, err)
             )
-            windows = try { fetchWindows(host, port, token) } catch (_: Exception) { windows }
+            windows = try { fetchWindows(base, token) } catch (_: Exception) { windows }
         }
     }
 
     fun launch(app: RemoteApp) {
         scope.launch {
-            val err = launchApp(host, port, token, app.id)
+            val err = launchApp(base, token, app.id)
             onAck(
                 if (err == null) ctx.getString(R.string.ack_launched, app.label)
                 else ctx.getString(R.string.ack_launch_failed, err)
@@ -225,10 +224,9 @@ fun SwitchLaunchPanel(
                     )
                 }
                 when (item) {
-                    is RemoteWindow -> WindowPick(host, port, token, item) { focus(item) }
+                    is RemoteWindow -> WindowPick(base, token, item) { focus(item) }
                     is RemoteApp -> AppPick(
-                        host = host,
-                        port = port,
+                        base = base,
                         token = token,
                         app = item,
                         pinned = pinned.any { it.id == item.id },
@@ -283,11 +281,11 @@ private fun SegItem(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun WindowPick(host: String, port: Int, token: String, w: RemoteWindow, onClick: () -> Unit) {
+private fun WindowPick(base: String, token: String, w: RemoteWindow, onClick: () -> Unit) {
     PickRow(
         onClick = onClick,
         leading = {
-            RemoteIcon("window", w.id, host, port, token) {
+            RemoteIcon("window", w.id, base, token) {
                 Box(
                     Modifier
                         .size(28.dp)
@@ -315,8 +313,7 @@ private fun WindowPick(host: String, port: Int, token: String, w: RemoteWindow, 
 
 @Composable
 private fun AppPick(
-    host: String,
-    port: Int,
+    base: String,
     token: String,
     app: RemoteApp,
     pinned: Boolean,
@@ -326,7 +323,7 @@ private fun AppPick(
     PickRow(
         onClick = onClick,
         leading = {
-            RemoteIcon("app", app.id, host, port, token) {
+            RemoteIcon("app", app.id, base, token) {
                 Box(
                     Modifier
                         .size(28.dp)
@@ -413,8 +410,7 @@ private fun panelFieldColors() = OutlinedTextFieldDefaults.colors(
 private fun RemoteIcon(
     kind: String,
     id: String,
-    host: String,
-    port: Int,
+    base: String,
     token: String,
     fallback: @Composable () -> Unit,
 ) {
@@ -424,7 +420,7 @@ private fun RemoteIcon(
             value = iconCache[key]
             return@produceState
         }
-        val fetched = fetchIcon(host, port, token, kind, id)
+        val fetched = fetchIcon(base, token, kind, id)
         iconCache[key] = fetched
         value = fetched
     }

@@ -80,8 +80,7 @@ suspend fun sendWakeHttp(cfg: WakeHttpConfig): Int = withContext(Dispatchers.IO)
 
 /** Poll GET /health until the PC's server answers or the timeout expires. */
 suspend fun waitForServer(
-    host: String,
-    port: Int,
+    base: String,
     timeoutMs: Long = 5 * 60 * 1000,
     intervalMs: Long = 2500,
     onTick: (elapsedSecs: Long) -> Unit = {},
@@ -93,7 +92,7 @@ suspend fun waitForServer(
     val start = System.currentTimeMillis()
     while (System.currentTimeMillis() - start < timeoutMs) {
         try {
-            val req = Request.Builder().url("http://$host:$port/health").get().build()
+            val req = Request.Builder().url("$base/health").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) return@withContext true
             }
@@ -107,16 +106,16 @@ suspend fun waitForServer(
 }
 
 /** One quick /health probe for the Home card (no retries, short timeouts). */
-suspend fun pingServer(host: String, port: Int, timeoutMs: Long = 1500): Boolean =
+suspend fun pingServer(base: String, timeoutMs: Long = 1500): Boolean =
     withContext(Dispatchers.IO) {
-        if (host.isBlank()) return@withContext false
+        if (base.isBlank()) return@withContext false
         val client = OkHttpClient.Builder()
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .build()
         try {
-            val req = Request.Builder().url("http://$host:$port/health").get().build()
+            val req = Request.Builder().url("$base/health").get().build()
             client.newCall(req).execute().use { it.isSuccessful }
         } catch (_: Exception) {
             false
@@ -133,13 +132,13 @@ sealed interface UnlockResult {
 }
 
 /** POST /unlock — ask the helper to type the secret into the lock screen. */
-suspend fun unlockPc(host: String, port: Int, token: String, secret: String): UnlockResult =
+suspend fun unlockPc(base: String, token: String, secret: String): UnlockResult =
     withContext(Dispatchers.IO) {
         // Keep the UI honest: 10 s is enough for the helper to reveal the form,
         // type and press Enter.
         val client = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
         val body = JSONObject().put("secret", secret).toString().toRequestBody(JSON_MEDIA)
-        val req = Request.Builder().url("http://$host:$port/unlock?token=$token").post(body).build()
+        val req = Request.Builder().url("$base/unlock").post(body).rcontrolToken(token).build()
         try {
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -161,16 +160,15 @@ suspend fun unlockPc(host: String, port: Int, token: String, secret: String): Un
 
 /** GET /icon — real icon for an app id or window id, or null. */
 suspend fun fetchIcon(
-    host: String,
-    port: Int,
+    base: String,
     token: String,
     kind: String,
     id: String,
 ): Bitmap? = withContext(Dispatchers.IO) {
     val client = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()
-    val url = "http://$host:$port/icon?token=$token&kind=$kind&id=" + URLEncoder.encode(id, "UTF-8")
+    val url = "$base/icon?kind=$kind&id=" + URLEncoder.encode(id, "UTF-8")
     try {
-        client.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+        client.newCall(Request.Builder().url(url).rcontrolToken(token).get().build()).execute().use { resp ->
             if (!resp.isSuccessful) return@withContext null
             val bytes = resp.body?.bytes() ?: return@withContext null
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -190,10 +188,10 @@ data class RemoteWindow(
 )
 
 /** GET /windows — visible top-level windows, front-most first. */
-suspend fun fetchWindows(host: String, port: Int, token: String): List<RemoteWindow> =
+suspend fun fetchWindows(base: String, token: String): List<RemoteWindow> =
     withContext(Dispatchers.IO) {
         val client = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
-        val req = Request.Builder().url("http://$host:$port/windows?token=$token").get().build()
+        val req = Request.Builder().url("$base/windows").rcontrolToken(token).get().build()
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IllegalArgumentException("windows: HTTP ${resp.code} $text")
@@ -212,14 +210,13 @@ suspend fun fetchWindows(host: String, port: Int, token: String): List<RemoteWin
 
 /** POST /focus — brings one window to the front. Returns null on success, else an error. */
 suspend fun focusWindow(
-    host: String,
-    port: Int,
+    base: String,
     token: String,
     id: String,
 ): String? = withContext(Dispatchers.IO) {
     val client = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
     val body = JSONObject().put("id", id).toString().toRequestBody(JSON_MEDIA)
-    val req = Request.Builder().url("http://$host:$port/focus?token=$token").post(body).build()
+    val req = Request.Builder().url("$base/focus").post(body).rcontrolToken(token).build()
     client.newCall(req).execute().use { resp ->
         if (resp.isSuccessful) null else "HTTP ${resp.code} " + resp.body?.string().orEmpty()
     }
@@ -230,10 +227,10 @@ suspend fun focusWindow(
 data class RemoteApp(val id: String, val label: String)
 
 /** GET /apps — allowlisted apps (ids + labels only). */
-suspend fun fetchApps(host: String, port: Int, token: String): List<RemoteApp> =
+suspend fun fetchApps(base: String, token: String): List<RemoteApp> =
     withContext(Dispatchers.IO) {
         val client = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
-        val req = Request.Builder().url("http://$host:$port/apps?token=$token").get().build()
+        val req = Request.Builder().url("$base/apps").rcontrolToken(token).get().build()
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IllegalArgumentException("apps: HTTP ${resp.code} $text")
@@ -247,27 +244,26 @@ suspend fun fetchApps(host: String, port: Int, token: String): List<RemoteApp> =
 
 /** POST /launch — null on success, else an error. */
 suspend fun launchApp(
-    host: String,
-    port: Int,
+    base: String,
     token: String,
     id: String,
 ): String? =
     withContext(Dispatchers.IO) {
         val client = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
         val body = JSONObject().put("app", id).toString().toRequestBody(JSON_MEDIA)
-        val req = Request.Builder().url("http://$host:$port/launch?token=$token").post(body).build()
+        val req = Request.Builder().url("$base/launch").post(body).rcontrolToken(token).build()
         client.newCall(req).execute().use { resp ->
             if (resp.isSuccessful) null else "HTTP ${resp.code} " + resp.body?.string().orEmpty()
         }
     }
 
 /** GET /search — Start Menu apps matching q (ids + labels only). */
-suspend fun searchApps(host: String, port: Int, token: String, q: String): List<RemoteApp> =
+suspend fun searchApps(base: String, token: String, q: String): List<RemoteApp> =
     withContext(Dispatchers.IO) {
         if (q.isBlank()) return@withContext emptyList()
         val client = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
         val enc = URLEncoder.encode(q, "UTF-8")
-        val req = Request.Builder().url("http://$host:$port/search?token=$token&q=$enc").get().build()
+        val req = Request.Builder().url("$base/search?q=$enc").rcontrolToken(token).get().build()
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IllegalArgumentException("search: HTTP ${resp.code} $text")

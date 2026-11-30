@@ -97,11 +97,10 @@ fun ControlScreen(session: SessionState, onDisconnect: () -> Unit, onSettings: (
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings = remember { loadSettings(ctx) }
-    val client = remember(session.host, session.port, session.token) {
+    val client = remember(session.base, session.token) {
         RControlClient(
             scope = scope,
-            host = session.host.trim(),
-            port = session.port.toIntOrNull() ?: 7945,
+            base = session.base,
             token = session.token.trim(),
             fps = settings.fps,
             jpeg = settings.jpeg,
@@ -296,8 +295,7 @@ fun ControlScreen(session: SessionState, onDisconnect: () -> Unit, onSettings: (
                                 unlocking = true
                                 scope.launch {
                                     client.lastAck.value = when (val r = unlockPc(
-                                        session.host.trim(),
-                                        session.port.toIntOrNull() ?: 7945,
+                                        session.base,
                                         session.token.trim(),
                                         secret
                                     )) {
@@ -328,8 +326,7 @@ fun ControlScreen(session: SessionState, onDisconnect: () -> Unit, onSettings: (
             } else {
                 item {
                     SwitchLaunchPanel(
-                        host = session.host.trim(),
-                        port = session.port.toIntOrNull() ?: 7945,
+                        base = session.base,
                         token = session.token.trim(),
                         onAck = { client.lastAck.value = it }
                     )
