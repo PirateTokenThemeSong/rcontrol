@@ -485,7 +485,14 @@ $("newPin").onclick = async () => {
 };
 
 $("newCode").onclick = async () => {
-  pair.code = "";
+  // Mint first: /api/pair deliberately reuses the active code, so simply
+  // re-fetching would hand back the very QR the user wants to replace.
+  try {
+    await post("/api/paircode");
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
   await refreshPair();
 };
 
