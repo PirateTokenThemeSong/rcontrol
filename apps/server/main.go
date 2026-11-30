@@ -25,16 +25,19 @@ import (
 	"time"
 
 	"rcontrol-server/internal/admin"
+	"rcontrol-server/internal/announce"
 	"rcontrol-server/internal/auth"
 	"rcontrol-server/internal/config"
 	"rcontrol-server/internal/desktop"
 	"rcontrol-server/internal/discovery"
 	"rcontrol-server/internal/launch"
 	"rcontrol-server/internal/power"
+	"rcontrol-server/internal/remote"
 	"rcontrol-server/internal/screen"
 	"rcontrol-server/internal/startup"
 	"rcontrol-server/internal/tray"
 	"rcontrol-server/internal/transport"
+	"rcontrol-server/internal/tunnel"
 	"rcontrol-server/internal/unlock"
 )
 
@@ -42,6 +45,29 @@ const version = "0.1.0"
 
 // adminAddr is the loopback settings UI opened by the tray icon.
 const adminAddr = "127.0.0.1:7948"
+
+// remoteAccess is the tunnel + announce pair (nil when disabled at startup).
+// It can be switched on later from the settings page.
+type remoteAccess struct {
+	tun *tunnel.Manager
+	rm  *remote.Manager
+}
+
+// URL is the current public URL, or "".
+func (r *remoteAccess) URL() string {
+	if r == nil || r.rm == nil {
+		return ""
+	}
+	return r.rm.URL()
+}
+
+// Status is the settings-page view, or nil when the feature never started.
+func (r *remoteAccess) Status() any {
+	if r == nil || r.rm == nil {
+		return nil
+	}
+	return r.rm.Status()
+}
 
 // startupSvc adapts the startup package to the admin interface.
 type startupSvc struct{}
@@ -86,6 +112,24 @@ func main() {
 	powerSvc := power.New()
 	windowSvc := desktop.New()
 
+	// Remote access: a cloudflared quick tunnel whose changing URL is announced
+	// on ntfy. Construction is cheap, so it always exists; only the tunnel
+	// process is opt-in.
+	tun := tunnel.New(store.Dir(), *port)
+	tun.Logf = log.Printf
+	rm := remote.New(remote.Deps{
+		Tunnel:    tun,
+		Publisher: announce.NewPublisher(cfg.AnnounceURL),
+		Token:     store.Token,
+		ServerID:  store.ServerID,
+		Logf:      log.Printf,
+	})
+	go rm.Run()
+	ra := &remoteAccess{tun: tun, rm: rm}
+	if cfg.Remote {
+		tun.SetEnabled(true)
+	}
+
 	mux := http.NewServeMux()
 	transport.RegisterRoutes(mux, transport.Deps{
 		HostName: hostname,
@@ -97,6 +141,7 @@ func main() {
 		Windows:  windowSvc,
 		Unlocker: unlock.Helper{},
 		Port:     *port,
+		Remote:   ra.URL,
 	})
 
 	addr := fmt.Sprintf("0.0.0.0:%d", *port)
@@ -121,12 +166,15 @@ func main() {
 
 	// UDP discovery responder (best-effort, never fatal).
 	go func() {
-		info := discovery.Info{
-			Name:    hostname,
-			ID:      store.ServerID(),
-			Port:    *port,
-			Version: 1,
-			Auth:    !*noAuth,
+		info := func() discovery.Info {
+			return discovery.Info{
+				Name:    hostname,
+				ID:      store.ServerID(),
+				Port:    *port,
+				Version: 1,
+				Auth:    !*noAuth,
+				Remote:  ra.URL(),
+			}
 		}
 		if err := discovery.Serve(*discoveryPort, info); err != nil {
 			log.Printf("discovery: %v", err)
@@ -139,6 +187,8 @@ func main() {
 			_ = adminSrv.Close()
 		}
 		_ = srv.Close()
+		rm.Close()
+		tun.Close()
 		tray.Stop()
 		os.Exit(0)
 	}
@@ -173,6 +223,16 @@ func main() {
 			Quit:       quit,
 			Restart:    restart,
 			OpenFolder: func() { openPath(store.Dir()) },
+			Remote:     ra.Status,
+			RemoteURL:  ra.URL,
+			ServerID:   store.ServerID(),
+			SetRemote: func(on bool) error {
+				if _, err := config.Update(func(c *config.Config) { c.Remote = on }); err != nil {
+					return err
+				}
+				tun.SetEnabled(on)
+				return nil
+			},
 		})
 		if err == nil {
 			break
@@ -195,6 +255,8 @@ func main() {
 	<-stop
 	fmt.Println("\nshutting down")
 	tray.Stop()
+	rm.Close()
+	tun.Close()
 	_ = adminSrv.Close()
 	_ = srv.Close()
 }

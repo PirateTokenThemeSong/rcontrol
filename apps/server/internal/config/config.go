@@ -10,6 +10,11 @@ import (
 // Config is the on-disk server configuration.
 type Config struct {
 	Port int `json:"port"`
+	// Remote enables the cloudflared tunnel so the phone works off the LAN.
+	Remote bool `json:"remote"`
+	// AnnounceURL overrides the ntfy base URL (self-hosted ntfy, or a
+	// replacement rendezvous service). Empty means the public instance.
+	AnnounceURL string `json:"announceUrl,omitempty"`
 }
 
 // DefaultPort is used when nothing else is configured.
@@ -50,4 +55,12 @@ func Save(c Config) error {
 		return err
 	}
 	return os.WriteFile(Path(), append(b, '\n'), 0o600)
+}
+
+// Update applies fn to the stored config and writes it back, so a change to
+// one field never clobbers another.
+func Update(fn func(*Config)) (Config, error) {
+	c := Load()
+	fn(&c)
+	return c, Save(c)
 }

@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	qrcode "github.com/skip2/go-qrcode"
 	"rcontrol-server/internal/config"
+	"rcontrol-server/internal/pairlink"
 )
 
 //go:embed index.html
@@ -47,12 +50,30 @@ type Deps struct {
 	Quit       func()
 	Restart    func() error
 	OpenFolder func()
-	// Remote reports tunnel state for the settings page (nil = feature off).
+	// Remote reports tunnel status for the settings page (nil = feature off).
 	Remote func() any
+	// RemoteURL is the current public URL, or "".
+	RemoteURL func() string
+	// SetRemote persists and applies the remote-access switch.
+	SetRemote func(bool) error
+	// ServerID identifies this PC inside the pairing QR.
+	ServerID string
 }
 
 // Serve starts the settings server on addr (loopback only).
 func Serve(addr string, d Deps) (*http.Server, error) {
+	srv := &http.Server{Addr: addr, Handler: d.Handler()}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	go func() { _ = srv.Serve(ln) }()
+	return srv, nil
+}
+
+// Handler builds the settings-page routes. Split from Serve so tests can drive
+// it with httptest instead of binding a real port.
+func (d Deps) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
@@ -159,11 +180,67 @@ func Serve(addr string, d Deps) (*http.Server, error) {
 			jsonOut(w, 400, map[string]any{"error": "invalid port"})
 			return
 		}
-		if err := config.Save(config.Config{Port: body.Port}); err != nil {
+		// Update, not Save: the remote-access flags must survive a port change.
+		if _, err := config.Update(func(c *config.Config) { c.Port = body.Port }); err != nil {
 			jsonOut(w, 500, map[string]any{"error": err.Error()})
 			return
 		}
 		jsonOut(w, 200, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/api/pair", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			jsonOut(w, 405, map[string]any{"error": "GET only"})
+			return
+		}
+		l, expiresIn := d.pairInfo()
+		jsonOut(w, 200, map[string]any{
+			"link":      l.String(),
+			"code":      l.Code,
+			"lan":       l.LAN,
+			"remote":    l.Remote,
+			"expiresIn": expiresIn,
+		})
+	})
+
+	// /api/qr.png renders the current pairing link. Fetching it reuses the
+	// active code (and mints one when there is none), so the page can simply
+	// reload the image when the countdown runs out.
+	mux.HandleFunc("/api/qr.png", func(w http.ResponseWriter, r *http.Request) {
+		l, _ := d.pairInfo()
+		size := 320
+		if raw := r.URL.Query().Get("size"); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n >= 120 && n <= 1024 {
+				size = n
+			}
+		}
+		png, err := qrcode.Encode(l.String(), qrcode.Medium, size)
+		if err != nil {
+			jsonOut(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(png)
+	})
+
+	mux.HandleFunc("/api/remote", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || d.SetRemote == nil {
+			jsonOut(w, 405, map[string]any{"error": "not available"})
+			return
+		}
+		var body struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			jsonOut(w, 400, map[string]any{"error": "bad request"})
+			return
+		}
+		if err := d.SetRemote(body.Enabled); err != nil {
+			jsonOut(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+		jsonOut(w, 200, map[string]any{"ok": true, "enabled": body.Enabled})
 	})
 	mux.HandleFunc("/api/restart", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || d.Restart == nil {
@@ -196,13 +273,7 @@ func Serve(addr string, d Deps) (*http.Server, error) {
 		}()
 	})
 
-	srv := &http.Server{Addr: addr, Handler: mux}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	go func() { _ = srv.Serve(ln) }()
-	return srv, nil
+	return mux
 }
 
 func (d Deps) state() map[string]any {
@@ -227,6 +298,36 @@ func (d Deps) state() map[string]any {
 		}
 	}
 	return s
+}
+
+// pairInfo builds the QR payload, minting a pairing code when the current one
+// is missing or expired. LAN address goes first so the phone prefers the
+// direct path.
+func (d Deps) pairInfo() (pairlink.Link, int) {
+	code, exp, ok := d.Auth.PairCode()
+	if !ok {
+		code, exp = d.Auth.NewPairCode()
+	}
+	lan := ""
+	for _, a := range addresses() {
+		if a.Kind == "lan" {
+			lan = "http://" + net.JoinHostPort(a.IP, strconv.Itoa(d.Port))
+			break
+		}
+	}
+	remote := ""
+	if d.RemoteURL != nil {
+		remote = d.RemoteURL()
+	}
+	l := pairlink.Link{
+		Version: pairlink.Version,
+		LAN:     lan,
+		Remote:  remote,
+		Code:    code,
+		Name:    d.HostName,
+		ID:      d.ServerID,
+	}
+	return l, int(time.Until(exp).Seconds())
 }
 
 // Addr is one IPv4 address the server can be reached on.

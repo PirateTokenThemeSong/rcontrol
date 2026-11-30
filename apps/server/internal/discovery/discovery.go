@@ -14,10 +14,15 @@ type Info struct {
 	Port    int    `json:"port"`
 	Version int    `json:"version"`
 	Auth    bool   `json:"auth"`
+	// Remote is the current public tunnel URL, when remote access is on. The
+	// phone picks it up for free whenever it is on the same Wi-Fi, so a changed
+	// URL heals itself without asking the announce channel.
+	Remote string `json:"remote,omitempty"`
 }
 
-// Serve listens on udpPort and replies to "RC_DISCOVER" datagrams.
-func Serve(udpPort int, info Info) error {
+// Serve listens on udpPort and replies to "RC_DISCOVER" datagrams. info is
+// consulted per request so the tunnel URL can appear the moment it is known.
+func Serve(udpPort int, info func() Info) error {
 	addr := net.UDPAddr{Port: udpPort}
 	conn, err := net.ListenUDP("udp", &addr)
 	if err != nil {
@@ -35,7 +40,7 @@ func Serve(udpPort int, info Info) error {
 		if len(msg) < len("RC_DISCOVER") || msg[:len("RC_DISCOVER")] != "RC_DISCOVER" {
 			continue
 		}
-		out := info
+		out := info()
 		out.Addr = localIPFor(remote)
 		payload, _ := json.Marshal(out)
 		_, _ = conn.WriteToUDP(payload, remote)
