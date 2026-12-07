@@ -29,11 +29,11 @@ import (
 type State string
 
 const (
-	StateOff      State = "off"      // user disabled remote access
+	StateOff       State = "off"       // user disabled remote access
 	StatePreparing State = "preparing" // fetching cloudflared
-	StateStarting State = "starting"  // process up, waiting for a hostname
-	StateOnline   State = "online"    // public URL known
-	StateError    State = "error"     // retrying after a failure
+	StateStarting  State = "starting"  // process up, waiting for a hostname
+	StateOnline    State = "online"    // public URL known
+	StateError     State = "error"     // retrying after a failure
 )
 
 // Status is a snapshot for the settings page.
@@ -73,8 +73,9 @@ type Manager struct {
 	mu      sync.Mutex
 	enabled bool
 	status  Status
-	updates chan string // latest public URL, buffered to 1
-	stop    chan struct{}
+	updates chan string   // latest public URL, buffered to 1
+	stop    chan struct{} // closed to stop the running supervisor
+	done    chan struct{} // closed once that supervisor has returned
 	cmd     *exec.Cmd
 	client  *http.Client
 }
@@ -129,26 +130,52 @@ func (m *Manager) SetEnabled(on bool) {
 		return
 	}
 	m.enabled = on
-	if !on {
+
+	// Closing the stop channel is the only thing that makes a running
+	// supervisor return. It has to happen on every transition: skip it and a
+	// disabled manager keeps restarting cloudflared forever, rewriting files
+	// under dir long after the user turned remote access off.
+	if m.stop != nil {
+		close(m.stop)
+		m.stop = nil
+	}
+
+	var stop, done chan struct{}
+	if on {
+		stop, done = make(chan struct{}), make(chan struct{})
+		m.stop, m.done = stop, done
+		m.status = Status{State: StatePreparing, Detail: "looking for cloudflared"}
+	} else {
 		m.status = Status{State: StateOff}
 		m.killLocked()
-	} else {
-		m.status = Status{State: StatePreparing, Detail: "looking for cloudflared"}
 	}
-	stop := make(chan struct{})
-	m.stop = stop
 	m.mu.Unlock()
 
 	if on {
-		go m.supervise(stop)
+		go func() {
+			m.supervise(stop)
+			close(done)
+			m.mu.Lock()
+			if m.done == done {
+				m.done = nil
+			}
+			m.mu.Unlock()
+		}()
 	}
 	// A new URL is never the old one; wake any waiter.
 	m.pushURL("")
 }
 
-// Close stops the tunnel and waits for the supervisor to exit.
+// Close stops the tunnel and waits for the supervisor goroutine to exit, so
+// nothing keeps writing under dir (or restarts cloudflared) after it returns.
 func (m *Manager) Close() {
 	m.SetEnabled(false)
+	m.mu.Lock()
+	done := m.done
+	m.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 // pushURL publishes a URL to Updates without blocking (latest wins).
@@ -273,7 +300,9 @@ func (m *Manager) runOnce(stop chan struct{}) (string, error) {
 		return "", fmt.Errorf("start cloudflared: %w", err)
 	}
 	m.cmd = cmd
-	m.status = Status{State: StateStarting, Detail: "connecting to Cloudflare", Binary: exe}
+	if m.enabled {
+		m.status = Status{State: StateStarting, Detail: "connecting to Cloudflare", Binary: exe}
+	}
 	m.mu.Unlock()
 
 	defer func() {
@@ -458,7 +487,7 @@ func (m *Manager) ensureBinary(stop chan struct{}) error {
 	if m.isStopped(stop) {
 		return fmt.Errorf("cancelled")
 	}
-	if err := m.download(m.dir); err != nil {
+	if err := m.download(m.dir, stop); err != nil {
 		return err
 	}
 	// The download only counts as complete once the binary is where we expect.
@@ -468,7 +497,7 @@ func (m *Manager) ensureBinary(stop chan struct{}) error {
 	return nil
 }
 
-func (m *Manager) download(dir string) error {
+func (m *Manager) download(dir string, stop chan struct{}) error {
 	resp, err := m.HTTP.Get(DownloadURL())
 	if err != nil {
 		return err
@@ -482,12 +511,41 @@ func (m *Manager) download(dir string) error {
 	if err != nil {
 		return err
 	}
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 200<<20))
-	closeErr := f.Close()
-	if copyErr != nil {
-		_ = os.Remove(tmp)
-		return copyErr
+	// Copy in chunks so turning remote access off aborts a download that is
+	// already in flight instead of leaving a .part file behind.
+	buf := make([]byte, 64*1024)
+	var n int64
+	for {
+		if m.isStopped(stop) {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return fmt.Errorf("cancelled")
+		}
+		r, readErr := resp.Body.Read(buf)
+		if r > 0 {
+			w, writeErr := f.Write(buf[:r])
+			n += int64(w)
+			if writeErr != nil {
+				_ = f.Close()
+				_ = os.Remove(tmp)
+				return writeErr
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return readErr
+		}
+		if n > 200<<20 {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return fmt.Errorf("download too large")
+		}
 	}
+	closeErr := f.Close()
 	if closeErr != nil {
 		_ = os.Remove(tmp)
 		return closeErr
